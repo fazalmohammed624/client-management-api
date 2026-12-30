@@ -14,7 +14,21 @@ logging.basicConfig(level=logging.INFO)
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(
+    title="Client Management API",
+    description="""
+A secure backend API built using Python, FastAPI and PostgreSQL.
+
+Features:
+ - JWT Authentication
+- Role-Based Access Control
+- Client Management
+- Notes Management
+- Search, Filtering and Pagination
+""",
+    version="1.0.0",
+    lifespan=lifespan
+)
 
 @app.exception_handler(Exception)
 async def global_exception_handler(
@@ -37,7 +51,7 @@ async def global_exception_handler(
     )
 
 #User registration endpoint
-@app.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+@app.post("/register",tags=["Authentication"] ,response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def register(user_in: UserCreate, conn: Annotated[psycopg.Connection, Depends(get_conn)]):
     hashed = password_hash.hash(user_in.password)
 
@@ -63,7 +77,7 @@ def register(user_in: UserCreate, conn: Annotated[psycopg.Connection, Depends(ge
     return new_user
 
 #Login endpoint
-@app.post("/login", response_model=Token)
+@app.post("/login",tags=["Authentication"], response_model=Token)
 def login(
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
     conn: Annotated[psycopg.Connection, Depends(get_conn)],
@@ -91,7 +105,7 @@ def login(
     return {"access_token": access_token, "token_type": "bearer"}
 
 # Client creation endpoint
-@app.post("/clients", response_model=ClientResponse, status_code=status.HTTP_201_CREATED)
+@app.post("/clients",tags=["Clients"], response_model=ClientResponse, status_code=status.HTTP_201_CREATED)
 def create_client(
     client_in: ClientCreate,
     current_user: Annotated[dict, Depends(get_current_user)],
@@ -127,7 +141,42 @@ def create_client(
         logger.error(f"Database error creating client: {e}")
         raise HTTPException(status_code=500, detail="Database operation failed")
 
-@app.get("/clients", response_model=list[ClientResponse])
+@app.get("/clients/{client_id}", tags=["Clients"], response_model=ClientResponse)
+def get_client(
+    client_id: int,
+    current_user: Annotated[dict, Depends(get_current_user)],
+    conn: Annotated[psycopg.Connection, Depends(get_conn)],
+):
+    with conn.cursor(row_factory=dict_row) as cur:
+        if current_user["role"] == "admin":
+            # Admin can see any client by ID
+            cur.execute(
+                """
+                SELECT id, name, email, phone, company, status, created_at, assigned_to 
+                FROM clients 
+                WHERE id = %s
+                """,
+                (client_id,)
+            )
+        else:
+            # Regular users can only see their own clients
+            cur.execute(
+                """
+                SELECT id, name, email, phone, company, status, created_at, assigned_to 
+                FROM clients 
+                WHERE id = %s AND assigned_to = %s
+                """,
+                (client_id, current_user["id"])
+            )
+        
+        client = cur.fetchone()
+
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    return client
+
+@app.get("/clients", tags=["Clients"], response_model=list[ClientResponse])
 def get_all_clients(
     current_user: Annotated[dict, Depends(get_current_user)],
     conn: Annotated[psycopg.Connection, Depends(get_conn)],
@@ -173,7 +222,7 @@ def get_all_clients(
     return clients
 
 
-@app.put("/clients/{client_id}", response_model=ClientResponse)
+@app.put("/clients/{client_id}", tags=["Clients"], response_model=ClientResponse)
 def update_client(
     client_id: int,
     client_in: ClientUpdate,
@@ -238,7 +287,7 @@ def update_client(
     conn.commit()
     return updated_client
 
-@app.delete("/clients/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete("/clients/{client_id}", tags=["Clients"], status_code=status.HTTP_204_NO_CONTENT)
 def delete_client(
     client_id: int,
     current_user: Annotated[dict, Depends(get_current_user)],
@@ -304,43 +353,8 @@ def delete_client(
     return None
 
 
-@app.get("/clients/{client_id}", response_model=ClientResponse)
-def get_client(
-    client_id: int,
-    current_user: Annotated[dict, Depends(get_current_user)],
-    conn: Annotated[psycopg.Connection, Depends(get_conn)],
-):
-    with conn.cursor(row_factory=dict_row) as cur:
-        if current_user["role"] == "admin":
-            # Admin can see any client by ID
-            cur.execute(
-                """
-                SELECT id, name, email, phone, company, status, created_at, assigned_to 
-                FROM clients 
-                WHERE id = %s
-                """,
-                (client_id,)
-            )
-        else:
-            # Regular users can only see their own clients
-            cur.execute(
-                """
-                SELECT id, name, email, phone, company, status, created_at, assigned_to 
-                FROM clients 
-                WHERE id = %s AND assigned_to = %s
-                """,
-                (client_id, current_user["id"])
-            )
-        
-        client = cur.fetchone()
 
-    if not client:
-        raise HTTPException(status_code=404, detail="Client not found")
-
-    return client
-
-
-@app.post("/clients/{client_id}/notes", response_model=NoteResponse, status_code=status.HTTP_201_CREATED)
+@app.post("/clients/{client_id}/notes", tags=["Notes"], response_model=NoteResponse, status_code=status.HTTP_201_CREATED)
 def create_note(
     client_id: int,
     note_in: NoteCreate,
@@ -374,7 +388,44 @@ def create_note(
     conn.commit()
     return new_note
 
-@app.put("/clients/{client_id}/notes/{note_id}", response_model=NoteResponse)
+
+@app.get("/clients/{client_id}/notes", tags=["Notes"], response_model=list[NoteResponse])
+def get_client_notes(
+    client_id: int,
+    current_user: Annotated[dict, Depends(get_current_user)],
+    conn: Annotated[psycopg.Connection, Depends(get_conn)],
+):
+    with conn.cursor(row_factory=dict_row) as cur:
+        if current_user["role"] == "admin":
+            # Admin can see notes for any client
+            cur.execute(
+                """
+                SELECT id, client_id, user_id, note, created_at 
+                FROM client_notes 
+                WHERE client_id = %s
+                ORDER BY created_at DESC
+                """,
+                (client_id,)
+            )
+        else:
+            # Regular users can only see notes for their own clients
+            # We JOIN with the clients table to verify ownership
+            cur.execute(
+                """
+                SELECT cn.id, cn.client_id, cn.user_id, cn.note, cn.created_at 
+                FROM client_notes cn
+                JOIN clients c ON cn.client_id = c.id
+                WHERE cn.client_id = %s AND c.assigned_to = %s
+                ORDER BY cn.created_at DESC
+                """,
+                (client_id, current_user["id"])
+            )
+        
+        notes = cur.fetchall()
+
+    return notes
+
+@app.put("/clients/{client_id}/notes/{note_id}", tags=["Notes"], response_model=NoteResponse)
 def update_note(
     client_id: int,
     note_id: int,
@@ -415,9 +466,7 @@ def update_note(
     return updated_note
 
 
-
-
-@app.delete("/clients/{client_id}/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete("/clients/{client_id}/notes/{note_id}", tags=["Notes"], status_code=status.HTTP_204_NO_CONTENT)
 def delete_note(
     client_id: int,
     note_id: int,
@@ -442,38 +491,6 @@ def delete_note(
     conn.commit()
 
 
-@app.get("/clients/{client_id}/notes", response_model=list[NoteResponse])
-def get_client_notes(
-    client_id: int,
-    current_user: Annotated[dict, Depends(get_current_user)],
-    conn: Annotated[psycopg.Connection, Depends(get_conn)],
-):
-    with conn.cursor(row_factory=dict_row) as cur:
-        if current_user["role"] == "admin":
-            # Admin can see notes for any client
-            cur.execute(
-                """
-                SELECT id, client_id, user_id, note, created_at 
-                FROM client_notes 
-                WHERE client_id = %s
-                ORDER BY created_at DESC
-                """,
-                (client_id,)
-            )
-        else:
-            # Regular users can only see notes for their own clients
-            # We JOIN with the clients table to verify ownership
-            cur.execute(
-                """
-                SELECT cn.id, cn.client_id, cn.user_id, cn.note, cn.created_at 
-                FROM client_notes cn
-                JOIN clients c ON cn.client_id = c.id
-                WHERE cn.client_id = %s AND c.assigned_to = %s
-                ORDER BY cn.created_at DESC
-                """,
-                (client_id, current_user["id"])
-            )
-        
-        notes = cur.fetchall()
 
-    return notes
+
+
